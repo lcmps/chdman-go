@@ -118,6 +118,10 @@ func (w *streamWriter) reset(out []byte, src []byte) {
 	fill(w.literalProbs[:])
 }
 
+// repDist returns rep distance index as a real distance: 1 means the
+// previous byte.
+func (w *streamWriter) repDist(index int) uint32 { return w.reps[index] + 1 }
+
 func (w *streamWriter) posState() uint32 { return uint32(w.pos) & (numPosStatesMax - 1) }
 
 // literal encodes src[pos]. After a match state the byte at rep0 serves as
