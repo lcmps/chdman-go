@@ -10,6 +10,7 @@ import (
 	"io"
 
 	"github.com/lcmps/chdman-go/internal/chderr"
+	"github.com/lcmps/chdman-go/internal/lzmaenc"
 	"github.com/ulikunitz/xz/lzma"
 )
 
@@ -33,34 +34,15 @@ func LZMADictSize(n uint32) uint32 {
 // lzmaCompressor emits a raw LZMA stream (no 13-byte .lzma header, no end
 // marker), matching chd_lzma_compressor.
 type lzmaCompressor struct {
-	dictSize uint32
-	buf      bytes.Buffer
+	enc *lzmaenc.Encoder
 }
 
 func newLZMACompressor(hunkBytes uint32) *lzmaCompressor {
-	return &lzmaCompressor{dictSize: LZMADictSize(hunkBytes)}
+	return &lzmaCompressor{enc: lzmaenc.New(LZMADictSize(hunkBytes))}
 }
 
 func (c *lzmaCompressor) Compress(dst, src []byte) ([]byte, error) {
-	c.buf.Reset()
-	w, err := lzma.WriterConfig{
-		Properties:   &lzma.Properties{LC: 3, LP: 0, PB: 2},
-		DictCap:      int(c.dictSize),
-		Matcher:      lzma.HashTable4,
-		SizeInHeader: true,
-		Size:         int64(len(src)),
-		EOSMarker:    false,
-	}.NewWriter(&c.buf)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := w.Write(src); err != nil {
-		return nil, err
-	}
-	if err := w.Close(); err != nil {
-		return nil, err
-	}
-	return append(dst[:0], c.buf.Bytes()[lzmaHeaderSize:]...), nil
+	return c.enc.Encode(dst, src), nil
 }
 
 // lzmaDecompressor decodes a raw LZMA stream by synthesizing the classic
