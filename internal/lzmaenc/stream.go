@@ -35,12 +35,14 @@ type lenCoder struct {
 	choice  uint16
 	choice2 uint16
 	low     [numPosStatesMax << lenLowBits]uint16
+	mid     [numPosStatesMax << lenLowBits]uint16
 	high    [1 << lenHighBits]uint16
 }
 
 func (l *lenCoder) reset() {
 	l.choice, l.choice2 = probInit, probInit
 	fill(l.low[:])
+	fill(l.mid[:])
 	fill(l.high[:])
 }
 
@@ -55,7 +57,7 @@ func (l *lenCoder) encode(rc *rangeEncoder, sym uint32, posState uint32) {
 	sym -= lenLowSymbols
 	if sym < lenLowSymbols {
 		rc.bit(&l.choice2, 0)
-		rc.bitTree(l.low[posState<<lenLowBits:], lenLowBits, sym)
+		rc.bitTree(l.mid[posState<<lenLowBits:], lenLowBits, sym)
 		return
 	}
 	rc.bit(&l.choice2, 1)

@@ -124,7 +124,8 @@ func TestLiteralsOnly(t *testing.T) {
 
 func TestMatchLengths(t *testing.T) {
 	for _, n := range []uint32{2, 3, 8, 9, 10, 11, 17, 18, 19, 272, 273} {
-		run(t, []step{{opLit, 0, 300}, {opMatch, 299, n}, {opLit, 0, 1}, {opRep, 0, n}})
+		// Short matches first so the low and mid length trees are both in use.
+		run(t, []step{{opLit, 0, 300}, {opMatch, 299, 3}, {opLit, 0, 1}, {opMatch, 299, n}, {opLit, 0, 1}, {opRep, 0, n}})
 	}
 }
 
@@ -186,4 +187,25 @@ func TestResetReuse(t *testing.T) {
 			t.Fatal("decode mismatch")
 		}
 	}
+}
+
+// TestStateTransitions drives long operation mixes so every state's
+// probabilities adapt; a wrong next-state table entry then desynchronizes
+// the decoder.
+func TestStateTransitions(t *testing.T) {
+	rng := rand.New(rand.NewSource(7))
+	steps := []step{{opLit, 0, 600}, {opMatch, 50, 3}, {opMatch, 90, 3}, {opMatch, 130, 3}, {opMatch, 170, 3}}
+	for range 400 {
+		switch rng.Intn(5) {
+		case 0:
+			steps = append(steps, step{opLit, 0, uint32(1 + rng.Intn(3))})
+		case 1:
+			steps = append(steps, step{opMatch, uint32(1 + rng.Intn(500)), uint32(2 + rng.Intn(20))})
+		case 2:
+			steps = append(steps, step{opRep, uint32(rng.Intn(4)), uint32(2 + rng.Intn(10))})
+		default:
+			steps = append(steps, step{opShortRep, 0, 0})
+		}
+	}
+	run(t, steps)
 }
