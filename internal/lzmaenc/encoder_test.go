@@ -281,3 +281,97 @@ func BenchmarkEncode(b *testing.B) {
 	}
 	b.ReportMetric(float64(len(dst)), "compressed-B")
 }
+
+// zeroRun returns the operations for n zeros after a non-zero byte: one
+// literal, then rep0 runs at distance 1, the last shorter than matchMax.
+func zeroRun(n int) []step {
+	ops := []step{{opLit, 0, 1}}
+	for left := n - 1; left > 0; {
+		k := min(left, matchMax)
+		ops = append(ops, step{opRep, 0, uint32(k)})
+		left -= k
+	}
+	return ops
+}
+
+// farRepSource returns far + zeros + "abcdefgh3" + "abcdefgh4" + tail, with
+// far = "abcdefgh" + suffix and tail = far + "!". The near blocks leave rep0
+// at distance 9, which repeats "abcdefgh" (8 bytes) at the tail, while far
+// gives 8+len(suffix) bytes at a distance set by zeros.
+func farRepSource(suffix string, zeros int) (src []byte, a int) {
+	far := "abcdefgh" + suffix
+	src = append([]byte(far), make([]byte, zeros)...)
+	a = len(src)
+	src = append(src, "abcdefgh3"+"abcdefgh4"+far+"!"...)
+	return src, a
+}
+
+func farRepOps(suffix string, zeros int, takeRep bool) []step {
+	_, a := farRepSource(suffix, zeros)
+	ops := []step{{opLit, 0, uint32(len(suffix) + 8)}}
+	ops = append(ops, zeroRun(zeros)...)
+	ops = append(ops, step{opMatch, uint32(a), 8}, step{opLit, 0, 1}, step{opMatch, 9, 8}, step{opLit, 0, 1})
+	if takeRep {
+		return append(ops, step{opRep, 0, 8}, step{opLit, 0, uint32(len(suffix) + 1)})
+	}
+	return append(ops, step{opMatch, uint32(a + 18), uint32(8 + len(suffix))}, step{opLit, 0, 1})
+}
+
+func TestParsePrefersRepOverFarLongerMatch(t *testing.T) {
+	for _, tc := range []struct {
+		suffix  string
+		zeros   int
+		takeRep bool
+	}{
+		// Two bytes longer: the rep wins once the match is 513+ back
+		// (LzmaEnc.c compares the 0-based distance with 1<<9).
+		{"12", 100, false}, // distance 128
+		{"12", 600, true},  // distance 628
+		{"12", 484, false}, // distance 512
+		{"12", 485, true},  // distance 513, 0-based 512
+		// Three bytes longer: only when the match is 32769+ back.
+		{"123", 600, false},  // distance 629
+		{"123", 33000, true}, // distance 33029
+	} {
+		t.Run(fmt.Sprintf("%s/%d", tc.suffix, tc.zeros), func(t *testing.T) {
+			src, _ := farRepSource(tc.suffix, tc.zeros)
+			wantParse(t, src, farRepOps(tc.suffix, tc.zeros, tc.takeRep))
+		})
+	}
+}
+
+func TestParseShortensFarMatch(t *testing.T) {
+	// "abcdefgh12" at 0, zeros, "abcdefgh1#" at a, then "abcdefgh12!" at
+	// a+10. There "abcdefgh1" repeats 10 back and "abcdefgh12" a+10 back:
+	// one byte more is not worth a distance over 128 times larger
+	// (LzmaEnc.c's ChangePair: (a+9)>>7 > 9, so a >= 1271).
+	for _, tc := range []struct {
+		zeros   int
+		shorten bool
+	}{{1260, false}, {1261, true}, {2000, true}} {
+		t.Run(fmt.Sprint(tc.zeros), func(t *testing.T) {
+			src := append([]byte("abcdefgh12"), make([]byte, tc.zeros)...)
+			a := len(src)
+			src = append(src, "abcdefgh1#"+"abcdefgh12!"...)
+			ops := []step{{opLit, 0, 10}}
+			ops = append(ops, zeroRun(tc.zeros)...)
+			ops = append(ops, step{opMatch, uint32(a), 9}, step{opLit, 0, 1})
+			if tc.shorten {
+				ops = append(ops, step{opMatch, 10, 9}, step{opLit, 0, 2})
+			} else {
+				ops = append(ops, step{opMatch, uint32(a + 10), 10}, step{opLit, 0, 1})
+			}
+			wantParse(t, src, ops)
+		})
+	}
+}
+
+func TestParseDefersToRepAtNextPosition(t *testing.T) {
+	// At 10 "bcdefg" matches 9 back, leaving rep0 = 9. At 18 "Xbcdefg"
+	// matches 7 bytes 18 back, but at 19 rep0 repeats "bcdefg", the 6
+	// bytes the match would cover after its first: a literal goes first,
+	// then the rep.
+	wantParse(t, []byte("Xbcdefg#"+"12"+"bcdefg%"+"3"+"Xbcdefg?"), []step{
+		{opLit, 0, 10}, {opMatch, 9, 6}, {opLit, 0, 3}, {opRep, 0, 6}, {opLit, 0, 1},
+	})
+}

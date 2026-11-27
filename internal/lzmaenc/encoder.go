@@ -2,11 +2,12 @@ package lzmaenc
 
 // The parser follows the fast mode of LzmaEnc.c in the LZMA SDK (public domain).
 
+import "bytes"
+
 const (
 	// Short matches far back cost more than the literals they replace. The
-	// match finder hashes three bytes and never reports length 2, so only
-	// the length-3 limit applies today; the length-2 one guards a finder
-	// that does.
+	// match finder hashes three bytes, so it reports length 2 only on a hash
+	// collision; the length-3 limit is the one that usually applies.
 	maxDistLen2 = 128
 	maxDistLen3 = 1 << 14
 )
@@ -18,6 +19,9 @@ type Encoder struct {
 	dictSize uint32
 	w        streamWriter
 	mf       matchFinder
+	// Backing arrays for the match finder's pairs at the current position
+	// and at the lookahead position.
+	pairBufs [2][maxChainDepth]pair
 }
 
 // New returns an encoder whose matches reach at most dictSize bytes back.
@@ -27,44 +31,62 @@ func New(dictSize uint32) *Encoder {
 }
 
 // Encode compresses src, appending the stream to dst[:0], and returns it.
+// Each step makes the choices of GetOptimumFast in LzmaEnc.c.
 func (e *Encoder) Encode(dst, src []byte) []byte {
 	w, mf := &e.w, &e.mf
 	w.reset(dst[:0], src)
 	mf.reset(src, e.dictSize)
 
-	// next caches longest(pos) when the lookahead already computed it.
-	var nextLen, nextDist uint32
+	// next holds find(pos) when the lookahead already computed it.
+	pairs, next := e.pairBufs[0][:0], e.pairBufs[1][:0]
 	haveNext := false
 	pos := 0
 	for pos < len(src) {
-		var mainLen, mainDist uint32
 		if haveNext {
-			mainLen, mainDist, haveNext = nextLen, nextDist, false
+			pairs, next, haveNext = next, pairs, false
 		} else {
-			mainLen, mainDist = e.longest(pos)
+			pairs = mf.find(pos, pairs[:0])
 		}
+		mainLen, mainDist := longestPair(pairs)
+		repLen, repIndex := e.longestRep(pos)
 
-		if repLen, repIndex := e.longestRep(pos); repLen >= minMatchLen && repLen+1 >= mainLen {
+		if repLen >= niceLength {
 			w.rep(repIndex, repLen)
 			e.insertRange(pos, int(repLen))
 			pos += int(repLen)
 			continue
 		}
-
 		mf.insert(pos)
-		if mainLen < minMatchLen {
+		if mainLen >= niceLength {
+			w.match(mainDist, mainLen)
+			e.insertRange(pos+1, int(mainLen)-1)
+			pos += int(mainLen)
+			continue
+		}
+
+		mainLen, mainDist = shortenMain(pairs)
+		if repLen >= minMatchLen && repWins(repLen, mainLen, mainDist) {
+			w.rep(repIndex, repLen)
+			e.insertRange(pos+1, int(repLen)-1)
+			pos += int(repLen)
+			continue
+		}
+		if mainLen < minMatchLen || len(src)-pos <= 2 {
 			w.literal()
 			pos++
 			continue
 		}
-		if pos+1 < len(src) {
-			nextLen, nextDist = e.longest(pos + 1)
-			if nextLen > mainLen {
-				haveNext = true
-				w.literal()
-				pos++
-				continue
-			}
+
+		// Look one byte ahead: a literal goes first when the next position
+		// starts a better match, or a rep covering the rest of this one.
+		next = mf.find(pos+1, next[:0])
+		nextLen, nextDist := longestPair(next)
+		if nextLen >= minMatchLen && nextWins(nextLen, nextDist, mainLen, mainDist) ||
+			e.repCovers(pos+1, mainLen-1) {
+			haveNext = true
+			w.literal()
+			pos++
+			continue
 		}
 		w.match(mainDist, mainLen)
 		e.insertRange(pos+1, int(mainLen)-1)
@@ -73,14 +95,77 @@ func (e *Encoder) Encode(dst, src []byte) []byte {
 	return w.finish()
 }
 
-// longest returns the match finder's best match at pos, or length 0 when it
-// is too short for its distance to pay off.
-func (e *Encoder) longest(pos int) (length, dist uint32) {
-	length, dist = e.mf.longest(pos)
+// longestPair returns the last, longest pair, or zeros when there is none.
+func longestPair(pairs []pair) (length, dist uint32) {
+	if len(pairs) == 0 {
+		return 0, 0
+	}
+	p := pairs[len(pairs)-1]
+	return p.length, p.dist
+}
+
+// muchFarther reports whether distance far is so much larger than near that
+// a match one byte shorter at near is the better choice (ChangePair
+// in LzmaEnc.c, which works on 0-based distances).
+func muchFarther(far, near uint32) bool {
+	return (far-1)>>7 > near-1
+}
+
+// shortenMain picks the main match from pairs: the longest, traded for the
+// pair one byte shorter while that one is much nearer. Length 0 means none,
+// or one too short for its distance to pay off.
+func shortenMain(pairs []pair) (length, dist uint32) {
+	k := len(pairs) - 1
+	if k < 0 {
+		return 0, 0
+	}
+	for k > 0 && pairs[k-1].length+1 == pairs[k].length && muchFarther(pairs[k].dist, pairs[k-1].dist) {
+		k--
+	}
+	length, dist = pairs[k].length, pairs[k].dist
 	if length == 2 && dist >= maxDistLen2 || length == 3 && dist >= maxDistLen3 {
 		return 0, 0
 	}
 	return length, dist
+}
+
+// repWins reports whether a rep match of repLen beats the main match. A rep
+// within one byte always does; a far main match costs enough distance bits
+// to lose to a rep up to two bytes shorter (0-based distance 2^9 and up) or
+// three (2^15 and up).
+func repWins(repLen, mainLen, mainDist uint32) bool {
+	if repLen+1 >= mainLen {
+		return true
+	}
+	d := mainDist - 1
+	return repLen+2 >= mainLen && d >= 1<<9 || repLen+3 >= mainLen && d >= 1<<15
+}
+
+// nextWins reports whether the match at the next position beats the main
+// match by enough to emit a literal first.
+func nextWins(nextLen, nextDist, mainLen, mainDist uint32) bool {
+	return nextLen >= mainLen && nextDist < mainDist ||
+		nextLen == mainLen+1 && !muchFarther(nextDist, mainDist) ||
+		nextLen > mainLen+1 ||
+		nextLen+1 >= mainLen && mainLen >= 3 && muchFarther(mainDist, nextDist)
+}
+
+// repCovers reports whether one of the recent distances matches at least
+// max(length, 2) bytes at pos.
+func (e *Encoder) repCovers(pos int, length uint32) bool {
+	src := e.w.src
+	n := max(int(length), minMatchLen)
+	if pos+n > len(src) {
+		return false
+	}
+	cur := src[pos : pos+n]
+	for i := range numReps {
+		dist := int(e.w.repDist(i))
+		if dist <= pos && bytes.Equal(src[pos-dist:pos-dist+n], cur) {
+			return true
+		}
+	}
+	return false
 }
 
 // longestRep returns the longest match at pos at one of the four recent

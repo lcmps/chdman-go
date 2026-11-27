@@ -61,15 +61,22 @@ func (m *matchFinder) insert(pos int) {
 	m.head[h] = m.base + int32(pos)
 }
 
-// longest returns the longest match for the bytes at pos among the inserted
-// positions before it, or length 0 if there is none. dist is the real
-// 1-based distance back from pos, the convention streamWriter.match takes.
-// Among equal lengths the nearest candidate wins.
-func (m *matchFinder) longest(pos int) (length, dist uint32) {
+// pair is one match the finder reports: length bytes at distance dist.
+type pair struct {
+	length, dist uint32
+}
+
+// find appends to pairs the matches for the bytes at pos among the inserted
+// positions before it, and returns the result. Lengths strictly increase
+// along the list, and each pair's distance is the nearest reaching that
+// length, so the last pair is the longest match. dist is the real 1-based
+// distance back from pos, the convention streamWriter.match takes. pairs
+// needs room for maxChainDepth entries to avoid allocating.
+func (m *matchFinder) find(pos int, pairs []pair) []pair {
 	src := m.src
 	maxLen := min(len(src)-pos, matchMax)
 	if maxLen < hashMin {
-		return 0, 0
+		return pairs
 	}
 	cur := src[pos : pos+maxLen]
 	best := 0
@@ -86,7 +93,10 @@ func (m *matchFinder) longest(pos int) (length, dist uint32) {
 				n++
 			}
 			if n > best {
-				best, dist = n, uint32(d)
+				best = n
+				if n >= matchMin {
+					pairs = append(pairs, pair{uint32(n), uint32(d)})
+				}
 				if n >= niceLength || n == maxLen {
 					break
 				}
@@ -94,8 +104,17 @@ func (m *matchFinder) longest(pos int) (length, dist uint32) {
 		}
 		cand = m.prev[candPos]
 	}
-	if best < matchMin {
+	return pairs
+}
+
+// longest returns the longest match at pos, or length 0 if there is none.
+// Among equal lengths the nearest candidate wins.
+func (m *matchFinder) longest(pos int) (length, dist uint32) {
+	var buf [maxChainDepth]pair
+	pairs := m.find(pos, buf[:0])
+	if len(pairs) == 0 {
 		return 0, 0
 	}
-	return uint32(best), dist
+	last := pairs[len(pairs)-1]
+	return last.length, last.dist
 }

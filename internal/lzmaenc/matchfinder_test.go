@@ -175,3 +175,17 @@ func TestResetForgetsPreviousHunkAfterBaseOverflow(t *testing.T) {
 		t.Fatalf("longest(26) = (%d, %d), want (%d, 26)", length, dist, len(b)-26)
 	}
 }
+
+func TestFindListsLongerFartherPairs(t *testing.T) {
+	// At 9 the nearest "abc" (dist 4) gives 3 bytes, the farther "abcd"
+	// (dist 9) gives 4. A third, shorter candidate adds no pair.
+	src := []byte("abcdX" + "abcY" + "abcdQ")
+	var mf matchFinder
+	mf.reset(src, 1<<20)
+	insertBefore(&mf, 9)
+	got := mf.find(9, nil)
+	want := []pair{{3, 4}, {4, 9}}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("find(9) = %v, want %v", got, want)
+	}
+}
