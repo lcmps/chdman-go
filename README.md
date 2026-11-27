@@ -155,16 +155,16 @@ These results compare chdman-go with chdman 0.289 on two game discs, using defau
 
 | Measure | PS2 CD: chdman | PS2 CD: chdman-go | PS1: chdman | PS1: chdman-go |
 |---|---|---|---|---|
-| Create | 12.9 s | 20.5 s | 14.1 s | 21.3 s |
-| Verify | 18.9 s | 3.7 s | 21.6 s | 3.8 s |
-| Extract | 16.3 s | 3.2 s | 18.4 s | 3.6 s |
-| CHD size | 451.51 MB | 456.78 MB | 461.17 MB | 460.67 MB |
+| Create | 12.9 s | 13.5 s | 14.1 s | 14.3 s |
+| Verify | 18.9 s | 4.6 s | 21.6 s | 4.2 s |
+| Extract | 16.3 s | 4.1 s | 18.4 s | 3.8 s |
+| CHD size | 451.51 MB | 456.19 MB | 461.17 MB | 459.95 MB |
 
-Create times vary between runs. A later run of the same build took 17.5 s and 18.8 s.
+chdman-go's create times are the median of three runs. Create times vary between runs. Create uses chdman-go's own LZMA encoder, which made it about 30% faster than the previous release, which used the `ulikunitz/xz` encoder, and the files slightly smaller. chdman-go's verify and extract times are single runs from the current build.
 
 ## Results on synthetic data
 
-These results compare chdman-go with chdman 0.289 on generated images, not real games, so your numbers will differ. Each tool ran alone with default options on one idle 16-thread Linux machine, with files on tmpfs. They were measured before CD FLAC was skipped for data sectors, which made create about 23% faster on the real discs above, so the create times here are out of date.
+These results compare chdman-go with chdman 0.289 on generated images, not real games, so your numbers will differ. Each tool ran alone with default options on one idle 16-thread Linux machine, with files on tmpfs. They were measured before CD FLAC was skipped for data sectors, and before Deflate moved to `klauspost/compress`. Together these made create about 23% faster on the real discs above, about 20 points from skipping FLAC and about 3 from the Deflate change. Create has since changed again with chdman-go's own LZMA encoder, so the create times here are out of date.
 
 | Test image | Contents |
 |---|---|
@@ -206,7 +206,7 @@ Each cell shows wall time and peak memory. The PS1-like column is the single-bin
 | Verify CPU time | 15 s | 46 s | 26 s | 99 s | 106 s | 432 s |
 | CHD size compared with chdman's | n/a | +7.5% | n/a | +5.4% | n/a | +2.5% |
 
-In short, creating takes about 1.7 to 2.6 times as long as chdman and the files are slightly larger. Verifying and extracting are about 3 to 4 times faster in wall time because the work runs in parallel, so the speedup depends on your core count. Verifying uses about 3 to 4 times the CPU time.
+In short, on these synthetic images, measured before the changes above, creating takes about 1.7 to 2.6 times as long as chdman and the files are slightly larger. On the real discs above, creating now takes about the same time as chdman. Verifying and extracting are about 3 to 4 times faster in wall time because the work runs in parallel, so the speedup depends on your core count. Verifying uses about 3 to 4 times the CPU time.
 
 ## Development
 
