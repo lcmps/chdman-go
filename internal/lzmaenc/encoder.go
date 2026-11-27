@@ -31,7 +31,11 @@ func New(dictSize uint32) *Encoder {
 }
 
 // Encode compresses src, appending the stream to dst[:0], and returns it.
-// Each step makes the choices of GetOptimumFast in LzmaEnc.c.
+//
+// Each step makes the choices of GetOptimumFast in LzmaEnc.c. Two of its
+// rules, trading a match for a much nearer one a byte shorter and emitting
+// a literal so that a rep can follow, apply only when the current prices
+// agree. A byte coded alone becomes a short rep when that is cheaper.
 func (e *Encoder) Encode(dst, src []byte) []byte {
 	w, mf := &e.w, &e.mf
 	w.reset(dst[:0], src)
@@ -64,7 +68,7 @@ func (e *Encoder) Encode(dst, src []byte) []byte {
 			continue
 		}
 
-		mainLen, mainDist = shortenMain(pairs)
+		mainLen, mainDist = e.shortenMain(pos, pairs)
 		if repLen >= minMatchLen && repWins(repLen, mainLen, mainDist) {
 			w.rep(repIndex, repLen)
 			e.insertRange(pos+1, int(repLen)-1)
@@ -72,7 +76,7 @@ func (e *Encoder) Encode(dst, src []byte) []byte {
 			continue
 		}
 		if mainLen < minMatchLen || len(src)-pos <= 2 {
-			w.literal()
+			e.oneByte(pos)
 			pos++
 			continue
 		}
@@ -82,9 +86,9 @@ func (e *Encoder) Encode(dst, src []byte) []byte {
 		next = mf.find(pos+1, next[:0])
 		nextLen, nextDist := longestPair(next)
 		if nextLen >= minMatchLen && nextWins(nextLen, nextDist, mainLen, mainDist) ||
-			e.repCovers(pos+1, mainLen-1) {
+			e.repFollowWins(pos, mainLen, mainDist) {
 			haveNext = true
-			w.literal()
+			e.oneByte(pos)
 			pos++
 			continue
 		}
@@ -93,6 +97,20 @@ func (e *Encoder) Encode(dst, src []byte) []byte {
 		pos += int(mainLen)
 	}
 	return w.finish()
+}
+
+// oneByte codes src[pos] alone: as a short rep when the byte at rep0
+// matches and that is cheaper, counting the state each choice leaves for
+// the bytes after it, otherwise as a literal.
+func (e *Encoder) oneByte(pos int) {
+	w := &e.w
+	if d := int(w.repDist(0)); d <= pos && w.src[pos] == w.src[pos-d] &&
+		w.shortRepPrice()+w.followPrice(shortRepNextState[w.state]) <
+			w.literalPrice()+w.followPrice(literalNextState[w.state]) {
+		w.shortRep()
+		return
+	}
+	w.literal()
 }
 
 // longestPair returns the last, longest pair, or zeros when there is none.
@@ -105,21 +123,29 @@ func longestPair(pairs []pair) (length, dist uint32) {
 }
 
 // muchFarther reports whether distance far is so much larger than near that
-// a match one byte shorter at near is the better choice (ChangePair
+// a match one byte shorter at near is likely the better choice (ChangePair
 // in LzmaEnc.c, which works on 0-based distances).
 func muchFarther(far, near uint32) bool {
 	return (far-1)>>7 > near-1
 }
 
-// shortenMain picks the main match from pairs: the longest, traded for the
-// pair one byte shorter while that one is much nearer. Length 0 means none,
-// or one too short for its distance to pay off.
-func shortenMain(pairs []pair) (length, dist uint32) {
+// shortenMain picks the main match at pos from pairs: the longest, traded
+// for the pair one byte shorter while that one is much nearer and, with the
+// byte it leaves as a literal, no more expensive. Length 0 means none, or
+// one too short for its distance to pay off.
+func (e *Encoder) shortenMain(pos int, pairs []pair) (length, dist uint32) {
+	w := &e.w
 	k := len(pairs) - 1
 	if k < 0 {
 		return 0, 0
 	}
 	for k > 0 && pairs[k-1].length+1 == pairs[k].length && muchFarther(pairs[k].dist, pairs[k-1].dist) {
+		short := pairs[k-1]
+		shortPrice := w.matchPrice(short.dist, short.length) +
+			w.literalPriceAt(pos+int(short.length), matchNextState[w.state], short.dist)
+		if shortPrice > w.matchPrice(pairs[k].dist, pairs[k].length) {
+			break
+		}
 		k--
 	}
 	length, dist = pairs[k].length, pairs[k].dist
@@ -150,20 +176,29 @@ func nextWins(nextLen, nextDist, mainLen, mainDist uint32) bool {
 		nextLen+1 >= mainLen && mainLen >= 3 && muchFarther(mainDist, nextDist)
 }
 
-// repCovers reports whether one of the recent distances matches at least
-// max(length, 2) bytes at pos.
-func (e *Encoder) repCovers(pos int, length uint32) bool {
-	src := e.w.src
-	n := max(int(length), minMatchLen)
-	if pos+n > len(src) {
+// repFollowWins reports whether a literal at pos followed by a rep match
+// covering the rest of the main match, mainLen-1 bytes, is no more
+// expensive than the main match. LzmaEnc.c takes that path whenever such a
+// rep exists; here the prices must agree too.
+func (e *Encoder) repFollowWins(pos int, mainLen, mainDist uint32) bool {
+	w := &e.w
+	src := w.src
+	n := max(int(mainLen)-1, minMatchLen)
+	at := pos + 1
+	if at+n > len(src) {
 		return false
 	}
-	cur := src[pos : pos+n]
+	cur := src[at : at+n]
 	for i := range numReps {
-		dist := int(e.w.repDist(i))
-		if dist <= pos && bytes.Equal(src[pos-dist:pos-dist+n], cur) {
-			return true
+		dist := int(w.repDist(i))
+		if dist > at || !bytes.Equal(src[at-dist:at-dist+n], cur) {
+			continue
 		}
+		if mainLen-1 < minMatchLen {
+			return true // a two-byte rep for a two-byte match
+		}
+		return w.literalPrice()+w.repPriceAt(at, literalNextState[w.state], i, mainLen-1) <=
+			w.matchPrice(mainDist, mainLen)
 	}
 	return false
 }

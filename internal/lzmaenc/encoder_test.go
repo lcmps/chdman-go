@@ -342,13 +342,24 @@ func TestParsePrefersRepOverFarLongerMatch(t *testing.T) {
 
 func TestParseShortensFarMatch(t *testing.T) {
 	// "abcdefgh12" at 0, zeros, "abcdefgh1#" at a, then "abcdefgh12!" at
-	// a+10. There "abcdefgh1" repeats 10 back and "abcdefgh12" a+10 back:
-	// one byte more is not worth a distance over 128 times larger
-	// (LzmaEnc.c's ChangePair: (a+9)>>7 > 9, so a >= 1271).
+	// a+10. There "abcdefgh1" repeats 10 back and "abcdefgh12" a+10 back.
+	// LzmaEnc.c's ChangePair considers the shorter match once the far one
+	// is over 128 times farther, (a+9)>>7 > 9, so from a = 1271; the prices
+	// must then agree. Prices below are in 1/16 bit, estimated by hand from
+	// the probabilities the earlier operations leave.
 	for _, tc := range []struct {
 		zeros   int
 		shorten bool
-	}{{1260, false}, {1261, true}, {2000, true}} {
+	}{
+		{1260, false}, // a = 1270: ChangePair does not apply
+		// a = 1271: the far match (posSlot, 5 direct and 4 align bits, about
+		// 345) is cheaper than the near one plus a literal for "2" (about
+		// 364).
+		{1261, false},
+		// a = 2^20+10: the far match needs 15 direct bits, about 505 in all,
+		// against the same 364.
+		{1 << 20, true},
+	} {
 		t.Run(fmt.Sprint(tc.zeros), func(t *testing.T) {
 			src := append([]byte("abcdefgh12"), make([]byte, tc.zeros)...)
 			a := len(src)
@@ -368,10 +379,130 @@ func TestParseShortensFarMatch(t *testing.T) {
 
 func TestParseDefersToRepAtNextPosition(t *testing.T) {
 	// At 10 "bcdefg" matches 9 back, leaving rep0 = 9. At 18 "Xbcdefg"
-	// matches 7 bytes 18 back, but at 19 rep0 repeats "bcdefg", the 6
-	// bytes the match would cover after its first: a literal goes first,
-	// then the rep.
+	// matches 7 bytes 18 back, and at 19 rep0 repeats "bcdefg", the 6 bytes
+	// the match would cover after its first. LzmaEnc.c emits a literal so
+	// the rep can follow; here the prices decide. With rep coding still
+	// untrained, literal "X" plus the rep (about 275 in 1/16 bit) costs more
+	// than the match (about 237), so the match stays.
 	wantParse(t, []byte("Xbcdefg#"+"12"+"bcdefg%"+"3"+"Xbcdefg?"), []step{
-		{opLit, 0, 10}, {opMatch, 9, 6}, {opLit, 0, 3}, {opRep, 0, 6}, {opLit, 0, 1},
+		{opLit, 0, 10}, {opMatch, 9, 6}, {opLit, 0, 2}, {opMatch, 18, 7}, {opLit, 0, 1},
 	})
+
+	// The same shape with the match about 2^20 back, so it needs 15 direct
+	// distance bits, and a rep 8406 back:
+	//   0       "Xbcdefg#", then 2^20 zeros
+	//   s1      "bcdefg%" matches 6 at s1-1 (rep0 = s1-1), then 8400 zeros
+	//           that rep0 covers
+	//   s2      "bcdefg%?" matches 7 at d = 8407 (rep0 = d), then 8398
+	//           zeros that rep0 covers (from s1+8, and rep1 = s1-1 ties)
+	//   p       "Xbcdefg!": the match p back gives 7, and at p+1 rep0
+	//           repeats "bcdefg"
+	// The next match, 6 at d, does not trigger ChangePair's literal:
+	// (p-1)>>7 = 8323 is not above d-1. The match costs about 550, literal
+	// "X" plus the rep about 434: a literal goes first.
+	const z1, z2 = 1 << 20, 8400
+	src := append([]byte("Xbcdefg#"), make([]byte, z1)...)
+	s1 := len(src)
+	src = append(src, "bcdefg%"...)
+	src = append(src, make([]byte, z2)...)
+	s2 := len(src)
+	d := s2 - s1
+	src = append(src, "bcdefg%?"...)
+	src = append(src, make([]byte, z2-2)...)
+	p := len(src)
+	if p+1-d != s2 {
+		t.Fatalf("layout: rep at p+1 points to %d, want %d", p+1-d, s2)
+	}
+	src = append(src, "Xbcdefg!"...)
+	ops := []step{{opLit, 0, 8}}
+	ops = append(ops, zeroRun(z1)...)
+	ops = append(ops, step{opMatch, uint32(s1 - 1), 6}, step{opLit, 0, 1})
+	for left := z2; left > 0; left -= matchMax {
+		ops = append(ops, step{opRep, 0, uint32(min(left, matchMax))})
+	}
+	ops = append(ops, step{opMatch, uint32(d), 7}, step{opLit, 0, 1})
+	for left := z2 - 2; left > 0; left -= matchMax {
+		ops = append(ops, step{opRep, 0, uint32(min(left, matchMax))})
+	}
+	ops = append(ops, step{opLit, 0, 1}, step{opRep, 0, 6}, step{opLit, 0, 1})
+	wantParse(t, src, ops)
+}
+
+func TestParseCodesRepeatedByteAsShortRep(t *testing.T) {
+	// At 3 the byte equals the one at rep0 (distance 1), but the rep covers
+	// only that byte. In 1/16 bit: a short rep codes four untrained bits
+	// (64), then "d" as a matched literal against "c" in state 9, all
+	// untrained (144), 208 in all. A literal "c" costs about 137 (its
+	// context saw "b" and "c" already), then "d" about 140: 277. The short
+	// rep wins.
+	wantParse(t, []byte("abccd"), []step{
+		{opLit, 0, 3}, {opShortRep, 0, 1}, {opLit, 0, 1},
+	})
+}
+
+// lazyEncode is the parser the encoder started from: a rep within one byte
+// of the longest match wins, and a literal goes first when the next
+// position has a longer match. Later parsers must not do worse.
+func lazyEncode(src []byte, dictSize uint32) []byte {
+	e := New(dictSize)
+	w, mf := &e.w, &e.mf
+	w.reset(nil, src)
+	mf.reset(src, dictSize)
+	longest := func(pos int) (uint32, uint32) {
+		length, dist := mf.longest(pos)
+		if length == 2 && dist >= maxDistLen2 || length == 3 && dist >= maxDistLen3 {
+			return 0, 0
+		}
+		return length, dist
+	}
+	for pos := 0; pos < len(src); {
+		mainLen, mainDist := longest(pos)
+		if repLen, repIndex := e.longestRep(pos); repLen >= minMatchLen && repLen+1 >= mainLen {
+			w.rep(repIndex, repLen)
+			e.insertRange(pos, int(repLen))
+			pos += int(repLen)
+			continue
+		}
+		mf.insert(pos)
+		if mainLen < minMatchLen {
+			w.literal()
+			pos++
+			continue
+		}
+		if nextLen, _ := longest(pos + 1); nextLen > mainLen {
+			w.literal()
+			pos++
+			continue
+		}
+		w.match(mainDist, mainLen)
+		e.insertRange(pos+1, int(mainLen)-1)
+		pos += int(mainLen)
+	}
+	return w.finish()
+}
+
+func TestNoLargerThanLazyParser(t *testing.T) {
+	for _, s := range []struct {
+		name string
+		gen  func(int) []byte
+	}{
+		{"mixed", func(n int) []byte { return mixedBytes(t, n) }},
+		{"repeated", repeatedBlocks},
+		{"text", textBytes},
+	} {
+		for _, n := range []int{18816, 19584, 262144} {
+			t.Run(fmt.Sprintf("%s/%d", s.name, n), func(t *testing.T) {
+				src := s.gen(n)
+				got := roundTrip(t, src, dictFor(n))
+				lazy := lazyEncode(src, dictFor(n))
+				if got := decodeRaw(t, lazy, n, int(dictFor(n))); !bytes.Equal(got, src) {
+					t.Fatal("lazy reference does not decode")
+				}
+				if len(got) > len(lazy) {
+					t.Fatalf("%d bytes, lazy parser %d", len(got), len(lazy))
+				}
+				t.Logf("%d bytes, lazy parser %d", len(got), len(lazy))
+			})
+		}
+	}
 }

@@ -166,13 +166,7 @@ func (w *streamWriter) match(dist, length uint32) {
 	w.lenEnc.encode(rc, length-minMatchLen, posState)
 
 	d := dist - 1
-	var slot uint32
-	if d < 4 {
-		slot = d
-	} else {
-		n := uint32(bits.Len32(d)) - 1
-		slot = n<<1 | (d>>(n-1))&1
-	}
+	slot := posSlot(d)
 	rc.bitTree(w.posSlot[min(length-minMatchLen, numLenToPos-1)][:], numPosSlotBits, slot)
 	if slot >= 4 {
 		footer := int(slot>>1) - 1
@@ -187,6 +181,16 @@ func (w *streamWriter) match(dist, length uint32) {
 	}
 	w.reps = [numReps]uint32{d, w.reps[0], w.reps[1], w.reps[2]}
 	w.pos += int(length)
+}
+
+// posSlot returns the slot of a 0-based distance: its top two bits and
+// their position.
+func posSlot(d uint32) uint32 {
+	if d < 4 {
+		return d
+	}
+	n := uint32(bits.Len32(d)) - 1
+	return n<<1 | (d>>(n-1))&1
 }
 
 // rep encodes a match of length (2 to 273) at distance reps[index], then
