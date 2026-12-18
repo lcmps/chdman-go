@@ -219,6 +219,18 @@ make release-check   # vet, tests that fail instead of skipping, CGO_ENABLED=0 b
 
 The compatibility tests in `compat/` need `chdman` 0.289 on `PATH`. They skip with a message otherwise, and fail when `CHDMAN_GO_RELEASE=1`. Test images are generated, so no game data is in the repository. `go test -short` skips the multi-gigabyte cells.
 
+To run the same compatibility checks on your own discs, point `CHDMAN_GO_REAL_IMAGES` at a directory. Every `.cue` and `.iso` in it and its subdirectories is used, except in directories whose names start with a dot. Each disc is created with both tools, and both files are verified and extracted by both tools. The test writes about three times the disc's size, so set `TMPDIR` to a disk with room.
+
+```sh
+CHDMAN_GO_REAL_IMAGES=/path/to/discs go test -run 'RealImages' -timeout 2h ./compat
+```
+
+The disc benchmarks time create, verify and extract on your own images, listed in `CHDMAN_GO_BENCH_CUES` and `CHDMAN_GO_BENCH_ISOS`, separated by `:`. They use one worker per `GOMAXPROCS`, so `-cpu` compares core counts:
+
+```sh
+CHDMAN_GO_BENCH_ISOS=/path/game.iso go test -run '^$' -bench Disc -benchtime 1x -cpu 4,16 .
+```
+
 ## License
 
 BSD 3-Clause, see `LICENSE`. Parts are translated from MAME and keep MAME's notice, see `NOTICE`.
