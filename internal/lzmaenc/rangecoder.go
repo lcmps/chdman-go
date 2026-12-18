@@ -107,3 +107,46 @@ func (rc *rangeEncoder) reverseBitTree(probs []uint16, bits int, v uint32) {
 		m = m<<1 | b
 	}
 }
+
+// literalBits encodes the 8 bits of a literal, sym being the byte plus
+// 0x100, most significant first through the tree in probs. It works on
+// local copies of the coder state, since literals are the most common
+// thing coded. A match of zero codes a plain literal. Otherwise its low 8
+// bits are the byte at rep0, bit 16 marks it present, and the
+// probabilities follow the matched-literal layout until the first bit that
+// differs from it.
+func (rc *rangeEncoder) literalBits(probs []uint16, sym, match uint32) {
+	low, rng := rc.low, rc.rng
+	offs := uint32(0x100)
+	if match == 0 {
+		offs = 0
+	}
+	for sym < 0x10000 {
+		var p *uint16
+		if offs != 0 {
+			match <<= 1
+			p = &probs[offs+(match&offs)+(sym>>8)]
+		} else {
+			p = &probs[sym>>8]
+		}
+		prob := uint32(*p)
+		bound := (rng >> bitModelTotalBits) * prob
+		if (sym>>7)&1 == 0 {
+			rng = bound
+			*p = uint16(prob + (bitModelTotal-prob)>>moveBits)
+		} else {
+			low += uint64(bound)
+			rng -= bound
+			*p = uint16(prob - prob>>moveBits)
+		}
+		if rng < topValue {
+			rng <<= 8
+			rc.low = low
+			rc.shiftLow()
+			low = rc.low
+		}
+		sym <<= 1
+		offs &^= match ^ sym
+	}
+	rc.low, rc.rng = low, rng
+}

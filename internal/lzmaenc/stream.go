@@ -135,21 +135,11 @@ func (w *streamWriter) literal() {
 	}
 	probs := w.literalProbs[literalCoderLen*(prev>>(8-lc)):][:literalCoderLen]
 	sym := uint32(w.src[w.pos]) | 0x100
-	if w.state < 7 {
-		for sym < 0x10000 {
-			rc.bit(&probs[sym>>8], (sym>>7)&1)
-			sym <<= 1
-		}
-	} else {
-		matchByte := uint32(w.src[w.pos-int(w.reps[0])-1])
-		offs := uint32(0x100)
-		for sym < 0x10000 {
-			matchByte <<= 1
-			rc.bit(&probs[offs+(matchByte&offs)+(sym>>8)], (sym>>7)&1)
-			sym <<= 1
-			offs &^= matchByte ^ sym
-		}
+	var match uint32
+	if w.state >= 7 {
+		match = uint32(w.src[w.pos-int(w.reps[0])-1]) | 0x10000
 	}
+	rc.literalBits(probs, sym, match)
 	w.state = literalNextState[w.state]
 	w.pos++
 }
