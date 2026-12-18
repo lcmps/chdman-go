@@ -25,6 +25,12 @@ type Decompressor interface {
 
 // NewCompressor returns a compressor for tag, or chderr.UnsupportedCodec.
 func NewCompressor(t format.CodecTag, hunkBytes uint32) (Compressor, error) {
+	return newCompressor(t, hunkBytes, nil)
+}
+
+// newCompressor is NewCompressor with the CD codecs sharing cd, when it is
+// not nil, with the other CD codecs of a Group.
+func newCompressor(t format.CodecTag, hunkBytes uint32, cd *cdShared) (Compressor, error) {
 	switch t {
 	case format.CodecZlib:
 		return newDeflateCompressor()
@@ -37,13 +43,13 @@ func NewCompressor(t format.CodecTag, hunkBytes uint32) (Compressor, error) {
 	case format.CodecFLAC:
 		return newFLACCompressor(hunkBytes), nil
 	case format.CodecCDZlib:
-		return newCDCompressor(format.CodecZlib, format.CodecZlib, hunkBytes)
+		return newCDCompressor(format.CodecZlib, format.CodecZlib, hunkBytes, cd)
 	case format.CodecCDZstd:
-		return newCDCompressor(format.CodecZstd, format.CodecZstd, hunkBytes)
+		return newCDCompressor(format.CodecZstd, format.CodecZstd, hunkBytes, cd)
 	case format.CodecCDLZMA:
-		return newCDCompressor(format.CodecLZMA, format.CodecZlib, hunkBytes)
+		return newCDCompressor(format.CodecLZMA, format.CodecZlib, hunkBytes, cd)
 	case format.CodecCDFLAC:
-		return newCDFLACCompressor(hunkBytes)
+		return newCDFLACCompressor(hunkBytes, cd)
 	}
 	return nil, fmt.Errorf("%w: %v", chderr.UnsupportedCodec, t)
 }

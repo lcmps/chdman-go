@@ -55,16 +55,121 @@ func cdJoin(dst, buf []byte, frames int) {
 	}
 }
 
+// cdShared holds the work the CD codecs of one group share for a hunk: the
+// hunk split into sector data and subcode, with verified sync and ECC
+// removed, and the subcode compressed once per subcode codec. cdlz, cdzl
+// and cdfl all compress the subcode with zlib, so a group of them runs it
+// once. Subcode from bin/cue input is all zeros, and its compressed form is
+// kept for the life of the cdShared.
+type cdShared struct {
+	frames   int
+	gen      uint64 // the current hunk; bumped by next
+	splitGen uint64 // the hunk buf and flags hold, 0 for none
+	flags    []byte // ECC flag bits, one per frame
+	buf      []byte // sector data of every frame, then every subcode
+	sub      map[format.CodecTag]*cdSub
+}
+
+type cdSub struct {
+	c    Compressor
+	gen  uint64 // the hunk out belongs to
+	out  []byte
+	zero []byte // compressed all-zero subcode, nil until first seen
+}
+
+func newCDShared(hunkBytes uint32) *cdShared {
+	frames := int(hunkBytes / cdFrameSize)
+	ecc, _ := cdHeaderSizes(frames, hunkBytes)
+	return &cdShared{
+		frames: frames,
+		gen:    1,
+		flags:  make([]byte, ecc),
+		buf:    make([]byte, hunkBytes),
+		sub:    make(map[format.CodecTag]*cdSub),
+	}
+}
+
+// next starts a new hunk, invalidating the shared results.
+func (h *cdShared) next() { h.gen++ }
+
+// split fills buf and flags from src once per hunk.
+func (h *cdShared) split(src []byte) {
+	if h.splitGen == h.gen {
+		return
+	}
+	h.splitGen = h.gen
+	clear(h.flags)
+	cdSplit(h.buf, src, h.frames)
+	for f := range h.frames {
+		sector := h.buf[f*cdrom.SectorSize : (f+1)*cdrom.SectorSize]
+		if bytes.Equal(sector[:len(cdSyncHeader)], cdSyncHeader[:]) && cdrom.ECCVerify(sector) {
+			h.flags[f/8] |= 1 << (f % 8)
+			clear(sector[:len(cdSyncHeader)])
+			cdrom.ECCClear(sector)
+		}
+	}
+}
+
+// subcode returns the subcode of the split hunk compressed with tag. The
+// result is owned by h and valid until the next hunk.
+func (h *cdShared) subcode(tag format.CodecTag) ([]byte, error) {
+	s := h.sub[tag]
+	if s == nil {
+		c, err := NewCompressor(tag, uint32(h.frames*cdSubcodeSize))
+		if err != nil {
+			return nil, err
+		}
+		s = &cdSub{c: c}
+		h.sub[tag] = s
+	}
+	if s.gen == h.gen {
+		return s.out, nil
+	}
+	src := h.buf[h.frames*cdrom.SectorSize:]
+	zero := allZero(src)
+	if zero && s.zero != nil {
+		s.out, s.gen = s.zero, h.gen
+		return s.out, nil
+	}
+	out, err := s.c.Compress(nil, src)
+	if err != nil {
+		return nil, err
+	}
+	if zero {
+		s.zero = out
+	}
+	s.out, s.gen = out, h.gen
+	return out, nil
+}
+
+func allZero(b []byte) bool {
+	for len(b) >= 8 {
+		if binary.LittleEndian.Uint64(b) != 0 {
+			return false
+		}
+		b = b[8:]
+	}
+	for _, v := range b {
+		if v != 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // cdCompressor is chd_cd_compressor: sector data and subcode are compressed
 // separately; sectors with a valid sync header and ECC lose both and are
 // flagged in the header instead.
 type cdCompressor struct {
 	hunkBytes uint32
-	base, sub Compressor
-	buf       []byte
+	base      Compressor
+	subTag    format.CodecTag
+	hunk      *cdShared
+	shared    bool // hunk belongs to a Group, which calls next
+	baseOut   []byte
 }
 
-func newCDCompressor(baseTag, subTag format.CodecTag, hunkBytes uint32) (Compressor, error) {
+func newCDCompressor(baseTag, subTag format.CodecTag, hunkBytes uint32, hunk *cdShared) (Compressor, error) {
 	if err := checkCDHunk(hunkBytes); err != nil {
 		return nil, err
 	}
@@ -73,50 +178,45 @@ func newCDCompressor(baseTag, subTag format.CodecTag, hunkBytes uint32) (Compres
 	if err != nil {
 		return nil, err
 	}
-	sub, err := NewCompressor(subTag, frames*cdSubcodeSize)
-	if err != nil {
-		return nil, err
+	shared := hunk != nil
+	if !shared {
+		hunk = newCDShared(hunkBytes)
 	}
-	return &cdCompressor{hunkBytes: hunkBytes, base: base, sub: sub, buf: make([]byte, hunkBytes)}, nil
+	return &cdCompressor{hunkBytes: hunkBytes, base: base, subTag: subTag, hunk: hunk, shared: shared}, nil
 }
 
 func (c *cdCompressor) Compress(dst, src []byte) ([]byte, error) {
 	if len(src) != int(c.hunkBytes) {
 		return nil, fmt.Errorf("codec: CD hunk is %d bytes, want %d", len(src), c.hunkBytes)
 	}
-	frames := len(src) / cdFrameSize
-	eccBytes, lenBytes := cdHeaderSizes(frames, uint32(len(src)))
-	header := eccBytes + lenBytes
-
-	out := append(dst[:0], make([]byte, header)...)
-	cdSplit(c.buf, src, frames)
-	for f := range frames {
-		sector := c.buf[f*cdrom.SectorSize : (f+1)*cdrom.SectorSize]
-		if bytes.Equal(sector[:len(cdSyncHeader)], cdSyncHeader[:]) && cdrom.ECCVerify(sector) {
-			out[f/8] |= 1 << (f % 8)
-			clear(sector[:len(cdSyncHeader)])
-			cdrom.ECCClear(sector)
-		}
+	h := c.hunk
+	if !c.shared {
+		h.next()
 	}
+	h.split(src)
+	frames := h.frames
+	_, lenBytes := cdHeaderSizes(frames, uint32(len(src)))
 
-	base, err := c.base.Compress(nil, c.buf[:frames*cdrom.SectorSize])
+	base, err := c.base.Compress(c.baseOut, h.buf[:frames*cdrom.SectorSize])
 	if err != nil {
 		return nil, err
 	}
+	c.baseOut = base[:0]
 	if len(base) >= len(src) {
 		return nil, fmt.Errorf("codec: CD base data does not compress")
 	}
-	if lenBytes == 3 {
-		out[eccBytes], out[eccBytes+1], out[eccBytes+2] = byte(len(base)>>16), byte(len(base)>>8), byte(len(base))
-	} else {
-		binary.BigEndian.PutUint16(out[eccBytes:], uint16(len(base)))
-	}
-	out = append(out, base...)
-
-	sub, err := c.sub.Compress(nil, c.buf[frames*cdrom.SectorSize:])
+	sub, err := h.subcode(c.subTag)
 	if err != nil {
 		return nil, err
 	}
+
+	out := append(dst[:0], h.flags...)
+	if lenBytes == 3 {
+		out = append(out, byte(len(base)>>16), byte(len(base)>>8), byte(len(base)))
+	} else {
+		out = binary.BigEndian.AppendUint16(out, uint16(len(base)))
+	}
+	out = append(out, base...)
 	return append(out, sub...), nil
 }
 
@@ -184,25 +284,27 @@ func (d *cdDecompressor) Decompress(dst, src []byte) error {
 // touched.
 type cdFLACCompressor struct {
 	hunkBytes uint32
-	sub       Compressor
+	hunk      *cdShared
+	shared    bool
 	samples   []int16
-	subcode   []byte
+	enc       flac.Encoder
+	audio     []byte
 }
 
-func newCDFLACCompressor(hunkBytes uint32) (Compressor, error) {
+func newCDFLACCompressor(hunkBytes uint32, hunk *cdShared) (Compressor, error) {
 	if err := checkCDHunk(hunkBytes); err != nil {
 		return nil, err
 	}
 	frames := int(hunkBytes / cdFrameSize)
-	sub, err := newDeflateCompressor()
-	if err != nil {
-		return nil, err
+	shared := hunk != nil
+	if !shared {
+		hunk = newCDShared(hunkBytes)
 	}
 	return &cdFLACCompressor{
 		hunkBytes: hunkBytes,
-		sub:       sub,
+		hunk:      hunk,
+		shared:    shared,
 		samples:   make([]int16, frames*cdrom.SectorSize/2),
-		subcode:   make([]byte, frames*cdSubcodeSize),
 	}, nil
 }
 
@@ -210,17 +312,22 @@ func (c *cdFLACCompressor) Compress(dst, src []byte) ([]byte, error) {
 	if len(src) != int(c.hunkBytes) {
 		return nil, fmt.Errorf("codec: CD hunk is %d bytes, want %d", len(src), c.hunkBytes)
 	}
+	h := c.hunk
+	if !c.shared {
+		h.next()
+	}
 	frames := len(src) / cdFrameSize
 	for f := range frames {
 		fr := src[f*cdFrameSize:]
 		readSamples(c.samples[f*cdrom.SectorSize/2:(f+1)*cdrom.SectorSize/2], fr[:cdrom.SectorSize], binary.BigEndian)
-		copy(c.subcode[f*cdSubcodeSize:], fr[cdrom.SectorSize:cdFrameSize])
 	}
-	audio, err := flac.Encode(c.samples, int(cdFlacBlockSize(uint32(frames*cdrom.SectorSize))))
+	audio, err := c.enc.Encode(c.audio, c.samples, int(cdFlacBlockSize(uint32(frames*cdrom.SectorSize))))
 	if err != nil {
 		return nil, err
 	}
-	sub, err := c.sub.Compress(nil, c.subcode)
+	c.audio = audio
+	h.split(src)
+	sub, err := h.subcode(format.CodecZlib)
 	if err != nil {
 		return nil, err
 	}

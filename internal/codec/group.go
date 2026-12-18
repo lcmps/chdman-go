@@ -14,20 +14,27 @@ import (
 type Group struct {
 	hunkBytes   uint32
 	compressors [4]Compressor
-	audioOnly   [4]bool // slots not worth running on a hunk of data sectors
-	scratch     []byte  // compressor output buffer
-	best        []byte  // copy of the best result so far
+	audioOnly   [4]bool   // slots not worth running on a hunk of data sectors
+	cd          *cdShared // work the CD codecs share per hunk, nil without them
+	scratch     []byte    // compressor output buffer
+	best        []byte    // copy of the best result so far
 }
 
 // NewGroup creates a compressor for every non-empty tag.
 func NewGroup(tags [4]format.CodecTag, hunkBytes uint32) (*Group, error) {
 	g := &Group{hunkBytes: hunkBytes}
+	for _, t := range tags {
+		if isCDCodec(t) && checkCDHunk(hunkBytes) == nil {
+			g.cd = newCDShared(hunkBytes)
+			break
+		}
+	}
 	hasGeneralCodec := false
 	for i, t := range tags {
 		if t == format.CodecNone {
 			continue
 		}
-		c, err := NewCompressor(t, hunkBytes)
+		c, err := newCompressor(t, hunkBytes, g.cd)
 		if err != nil {
 			return nil, err
 		}
@@ -66,6 +73,9 @@ func (g *Group) Best(src []byte) (mapType uint8, data []byte, err error) {
 	mapType, data = format.CompNone, src
 	best := int(g.hunkBytes)
 	g.best = g.best[:0]
+	if g.cd != nil {
+		g.cd.next()
+	}
 	dataHunk := isDataSectorHunk(src)
 	for slot, c := range g.compressors {
 		if c == nil || (dataHunk && g.audioOnly[slot]) {
@@ -84,4 +94,12 @@ func (g *Group) Best(src []byte) (mapType uint8, data []byte, err error) {
 		}
 	}
 	return mapType, data, nil
+}
+
+func isCDCodec(t format.CodecTag) bool {
+	switch t {
+	case format.CodecCDZlib, format.CodecCDZstd, format.CodecCDLZMA, format.CodecCDFLAC:
+		return true
+	}
+	return false
 }

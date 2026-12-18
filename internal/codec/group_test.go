@@ -1,6 +1,7 @@
 package codec
 
 import (
+	"bytes"
 	"math"
 	"testing"
 
@@ -113,5 +114,59 @@ func TestGroupKeepsSlotNumbersWhenFLACIsSkipped(t *testing.T) {
 	got := make([]byte, groupTestFrames*2448)
 	if err := dec.Decompress(got, data); err != nil {
 		t.Fatalf("slot 1's data does not decode as cdzl: %v", err)
+	}
+}
+
+// TestGroupSharedCDWorkMatchesStandalone checks that the work CD codecs
+// share in a Group (split, ECC removal, subcode compression) gives every
+// slot the bytes a standalone compressor gives, and that nothing carries
+// over between hunks: zero and non-zero subcode alternate.
+func TestGroupSharedCDWorkMatchesStandalone(t *testing.T) {
+	tags := [4]format.CodecTag{format.CodecCDLZMA, format.CodecCDZlib, format.CodecCDFLAC, format.CodecCDZstd}
+	const hunkBytes = groupTestFrames * 2448
+	g, err := NewGroup(tags, hunkBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var alone [4]Compressor
+	for i, tag := range tags {
+		if alone[i], err = NewCompressor(tag, hunkBytes); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var hunks [][]byte
+	for _, audio := range []int{0, 3, groupTestFrames} {
+		for _, sub := range []bool{false, true, false} {
+			h := groupTestHunk(audio)
+			if sub {
+				for f := range groupTestFrames {
+					for i := range 96 {
+						h[f*2448+2352+i] = byte(f*31 + i)
+					}
+				}
+			}
+			hunks = append(hunks, h)
+		}
+	}
+	for n, h := range hunks {
+		mapType, data, err := g.Best(h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The reference: Best's rule over standalone compressors, with CD
+		// FLAC skipped on data hunks as the group does.
+		wantType, want := format.CompNone, h
+		for i, c := range alone {
+			if isDataSectorHunk(h) && tags[i] == format.CodecCDFLAC {
+				continue
+			}
+			out, err := c.Compress(nil, h)
+			if err == nil && len(out) < len(want) {
+				wantType, want = uint8(i), out
+			}
+		}
+		if mapType != wantType || !bytes.Equal(data, want) {
+			t.Fatalf("hunk %d: group chose slot %d (%d bytes), standalone slot %d (%d bytes)", n, mapType, len(data), wantType, len(want))
+		}
 	}
 }
