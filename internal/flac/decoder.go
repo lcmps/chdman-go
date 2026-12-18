@@ -15,6 +15,7 @@ import (
 	"slices"
 
 	"github.com/lcmps/chdman-go/internal/chderr"
+	crc16pkg "github.com/lcmps/chdman-go/internal/crc16"
 )
 
 const (
@@ -99,28 +100,9 @@ func crc8(b []byte) byte {
 	return c
 }
 
-var crc16Table = func() (t [256]uint16) {
-	for i := range t {
-		c := uint16(i) << 8
-		for range 8 {
-			if c&0x8000 != 0 {
-				c = c<<1 ^ 0x8005
-			} else {
-				c <<= 1
-			}
-		}
-		t[i] = c
-	}
-	return
-}()
+var crc16Table = crc16pkg.MakeTable(0x8005)
 
-func crc16(b []byte) uint16 {
-	var c uint16
-	for _, v := range b {
-		c = c<<8 ^ crc16Table[byte(c>>8)^v]
-	}
-	return c
-}
+func crc16(b []byte) uint16 { return crc16pkg.Update(0, crc16Table, b) }
 
 // decoder holds scratch buffers reused between frames.
 type decoder struct {
