@@ -156,11 +156,11 @@ These results compare chdman-go with chdman 0.289 on two game discs, using defau
 | Measure | PS2 CD: chdman | PS2 CD: chdman-go | PS1: chdman | PS1: chdman-go |
 |---|---|---|---|---|
 | Create | 12.9 s | 13.5 s | 14.1 s | 14.3 s |
-| Verify | 18.9 s | 4.6 s | 21.6 s | 4.2 s |
-| Extract | 16.3 s | 4.1 s | 18.4 s | 3.8 s |
+| Verify | 18.9 s | 4.7 s | 21.6 s | 4.2 s |
+| Extract | 16.3 s | 4.2 s | 18.4 s | 4.0 s |
 | CHD size | 451.51 MB | 456.19 MB | 461.17 MB | 459.95 MB |
 
-chdman-go's create times are the median of three runs. Create times vary between runs. Create uses chdman-go's own LZMA encoder, which made it about 30% faster than the previous release, which used the `ulikunitz/xz` encoder, and the files slightly smaller. chdman-go's verify and extract times are single runs from the current build.
+chdman-go's create times are the median of three runs. Create times vary between runs. Create uses chdman-go's own LZMA encoder, which made it about 30% faster than the previous release, which used the `ulikunitz/xz` encoder, and the files slightly smaller. chdman-go's verify and extract times are the median of three runs. The new encoder's files decode more slowly: on the PS2 CD, the same build verifies the previous release's file in 4.0 s and the new file in 4.6 s.
 
 ## Results on synthetic data
 
