@@ -20,6 +20,14 @@ go get github.com/lcmps/chdman-go
 
 Go 1.27 or newer.
 
+The command is built with a recorded CPU profile (`cmd/chdman-go/default.pgo`), which Go picks up by itself. On an x86-64 processor with AVX2 (Intel Haswell, AMD Excavator or newer, but not every low-end model), building for `v3` makes it a little faster still. A `v3` build does not start on a processor without those instructions:
+
+```sh
+GOAMD64=v3 go install github.com/lcmps/chdman-go/cmd/chdman-go@latest
+```
+
+A program that imports the library does not get the profile. It can use one of its own, see [Profile-guided optimization](https://go.dev/doc/pgo).
+
 ## Command line
 
 Commands and flags follow chdman, so existing habits carry over.
@@ -211,6 +219,12 @@ The disc benchmarks time create, verify and extract on your own images, listed i
 
 ```sh
 CHDMAN_GO_BENCH_ISOS=/path/game.iso go test -run '^$' -bench Disc -benchtime 1x -cpu 4,16 .
+```
+
+After a change to the hot loops, record the command's profile again with the same benchmarks, on a CD and a DVD. `-trimpath` keeps local paths out of it:
+
+```sh
+CHDMAN_GO_BENCH_CUES=/path/game.cue CHDMAN_GO_BENCH_ISOS=/path/game.iso go test -trimpath -run '^$' -bench Disc -benchtime 1x -cpuprofile cmd/chdman-go/default.pgo .
 ```
 
 ## License
