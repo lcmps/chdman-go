@@ -60,6 +60,12 @@ func TestCommandsEndToEnd(t *testing.T) {
 		if !bytes.Equal(mustRead(t, iso), mustRead(t, back)) {
 			t.Error("extracted ISO differs")
 		}
+
+		copied := filepath.Join(dir, "copy.chd")
+		wantCode(t, 0, "copy", "-i", chd, "-o", copied, "-c", "zlib", "-hs", "8192")
+		wantCode(t, 1, "copy", "-i", chd, "-o", copied)
+		wantCode(t, 0, "copy", "-i", chd, "-o", copied, "-f")
+		wantCode(t, 0, "verify", "-i", copied)
 	})
 	t.Run("cd", func(t *testing.T) {
 		dir := t.TempDir()
@@ -240,9 +246,9 @@ func TestUnknownCommand(t *testing.T) {
 }
 
 func TestRefusesRejectedCommands(t *testing.T) {
-	for _, c := range []string{"createhd", "copy"} {
+	for _, c := range []string{"createhd", "addmeta"} {
 		_, errOut := wantCode(t, 1, c, "-i", "x")
-		for _, name := range []string{"createcd", "createdvd", "extractcd", "extractdvd", "verify", "info"} {
+		for _, name := range []string{"createcd", "createdvd", "extractcd", "extractdvd", "copy", "verify", "info"} {
 			if !strings.Contains(errOut, name) {
 				t.Errorf("%s: stderr lacks %q: %q", c, name, errOut)
 			}

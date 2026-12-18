@@ -23,6 +23,11 @@ func runCreateDVD(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	return runCreate("createdvd", chdman.CreateDVD, ctx, args, stdout, stderr)
 }
 
+// runCopy recompresses a CHD, like chdman copy.
+func runCopy(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	return runCreate("copy", chdman.Copy, ctx, args, stdout, stderr)
+}
+
 type createFunc func(ctx context.Context, in, out string, opts chdman.CreateOptions) (chdman.CreateResult, error)
 
 func runCreate(name string, create createFunc, ctx context.Context, args []string, stdout, stderr io.Writer) int {

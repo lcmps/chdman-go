@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -64,7 +65,7 @@ func ExtractDVD(ctx context.Context, chdPath, isoPath string, opts ExtractOption
 
 // copyLogical writes the whole logical content of r to w, decoding chunks in
 // parallel and writing them in order.
-func copyLogical(ctx context.Context, r *Reader, w *os.File, workers int, progress func(done, total uint64)) error {
+func copyLogical(ctx context.Context, r *Reader, w io.Writer, workers int, progress func(done, total uint64)) error {
 	info := r.Info()
 	chunk := uint64(max(1, extractChunkBytes/info.HunkBytes)) * uint64(info.HunkBytes)
 	total := info.LogicalBytes

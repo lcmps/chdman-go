@@ -1,4 +1,5 @@
-// Command chdman-go creates, verifies, extracts and inspects CHD files. Its
+// Command chdman-go creates, copies, verifies, extracts and inspects CHD
+// files. Its
 // commands and flags follow chdman's.
 package main
 
@@ -32,6 +33,7 @@ Commands:
   createdvd  -i game.iso -o game.chd [-f] [-c codecs] [-hs bytes] [-np n]
   extractcd  -i game.chd -o game.cue [-ob name.bin] [-sb] [-f] [-np n]
   extractdvd -i game.chd -o game.iso [-f] [-np n]
+  copy       -i game.chd -o new.chd [-f] [-c codecs] [-hs bytes] [-np n]
   verify     -i game.chd [-np n]
   info       -i game.chd
 
@@ -46,6 +48,7 @@ var commands = map[string]command{
 	"createdvd":  runCreateDVD,
 	"extractcd":  runExtractCD,
 	"extractdvd": runExtractDVD,
+	"copy":       runCopy,
 	"verify":     runVerify,
 	"info":       runInfo,
 }
@@ -97,14 +100,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 }
 
 func supportedCommands() string {
-	return "createcd, createdvd, extractcd, extractdvd, verify, info"
+	return "createcd, createdvd, extractcd, extractdvd, copy, verify, info"
 }
 
 // isChdmanCommand reports whether name is a chdman command this tool does not implement.
 func isChdmanCommand(name string) bool {
 	switch name {
 	case "createhd", "createraw", "createld", "extracthd", "extractraw", "extractld",
-		"copy", "addmeta", "delmeta", "dumpmeta", "listtemplates", "help":
+		"addmeta", "delmeta", "dumpmeta", "listtemplates", "help":
 		return true
 	}
 	return false
