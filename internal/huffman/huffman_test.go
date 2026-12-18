@@ -181,3 +181,44 @@ func TestImportNeverPanicsOnGarbage(t *testing.T) {
 		}
 	}
 }
+
+// TestCoder8ReuseMatchesFresh alternates trees with long and short codes
+// through one Coder8, so its decoder table is resized and must be cleared
+// of the previous tree's entries.
+func TestCoder8ReuseMatchesFresh(t *testing.T) {
+	rng := rand.New(rand.NewSource(7))
+	skewed := make([]byte, 4096) // a few very common bytes: long rare codes
+	for i := range skewed {
+		if rng.Intn(50) == 0 {
+			skewed[i] = byte(rng.Intn(256))
+		} else {
+			skewed[i] = byte(rng.Intn(3))
+		}
+	}
+	flat := make([]byte, 4096) // two symbols: one-bit codes
+	for i := range flat {
+		flat[i] = byte(rng.Intn(2)) * 9
+	}
+	random := make([]byte, 4096)
+	rng.Read(random)
+	h := NewCoder8()
+	for round := range 3 {
+		for name, src := range map[string][]byte{"skewed": skewed, "flat": flat, "random": random} {
+			got, err := h.Encode(src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := Encode8(src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got, want) {
+				t.Fatalf("round %d %s: reused encoder output differs", round, name)
+			}
+			dst := make([]byte, len(src))
+			if err := h.Decode(got, dst); err != nil || !bytes.Equal(dst, src) {
+				t.Fatalf("round %d %s: reused decoder: err %v, equal %v", round, name, err, bytes.Equal(dst, src))
+			}
+		}
+	}
+}

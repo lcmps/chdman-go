@@ -37,9 +37,12 @@ type node struct {
 type Context struct {
 	numCodes int
 	maxBits  int
-	lookup   []uint32 // decoder table: code<<5 | length
-	histo    []uint32
-	nodes    []node // 2*numCodes: leaves, then interior nodes
+	lookup   []uint32 // decoder table: code<<5 | length, built for decoding
+	// lookupBits indexes lookup: the longest code in the tree, so a tree of
+	// short codes gets a small table.
+	lookupBits int
+	histo      []uint32
+	nodes      []node // 2*numCodes: leaves, then interior nodes
 }
 
 // New returns a Context. It panics if maxBits is outside 1..24, which is a
@@ -51,7 +54,6 @@ func New(numCodes, maxBits int) *Context {
 	return &Context{
 		numCodes: numCodes,
 		maxBits:  maxBits,
-		lookup:   make([]uint32, 1<<uint(maxBits)),
 		histo:    make([]uint32, numCodes),
 		nodes:    make([]node, numCodes*2),
 	}
@@ -421,14 +423,27 @@ func (c *Context) assignCanonicalCodes() error {
 	return nil
 }
 
+// buildLookupTable fills the decoder table. Entries no code reaches stay
+// zero, which decodes as symbol 0 consuming no bits, as in MAME.
 func (c *Context) buildLookupTable() {
+	longest := 1
+	for code := 0; code < c.numCodes; code++ {
+		longest = max(longest, int(c.nodes[code].numBits))
+	}
+	c.lookupBits = longest
+	if size := 1 << uint(longest); cap(c.lookup) < size {
+		c.lookup = make([]uint32, size)
+	} else {
+		c.lookup = c.lookup[:size]
+		clear(c.lookup)
+	}
 	for code := 0; code < c.numCodes; code++ {
 		n := &c.nodes[code]
 		if n.numBits == 0 {
 			continue
 		}
 		value := uint32(code)<<5 | uint32(n.numBits)&0x1f
-		shift := uint(c.maxBits) - uint(n.numBits)
+		shift := uint(longest) - uint(n.numBits)
 		lo := n.bits << shift
 		hi := (n.bits+1)<<shift - 1
 		for i := lo; i <= hi; i++ {
@@ -446,15 +461,28 @@ func (c *Context) Encode(w *bitstream.Writer, sym uint32) {
 // Decode reads one symbol. Codes absent from the tree decode as symbol 0
 // consuming no bits, as in MAME.
 func (c *Context) Decode(r *bitstream.Reader) uint32 {
-	v := c.lookup[r.Peek(c.maxBits)]
+	v := c.lookup[r.Peek(c.lookupBits)]
 	r.Remove(int(v & 0x1f))
 	return v >> 5
 }
 
+// Coder8 encodes and decodes huff codec payloads, keeping its tables
+// between calls. It is not safe for concurrent use.
+type Coder8 struct {
+	c *Context
+}
+
+// NewCoder8 returns a Coder8.
+func NewCoder8() *Coder8 { return &Coder8{c: New(256, 16)} }
+
 // Encode8 compresses src with a freshly computed 8-bit tree in the huff
 // codec payload format (huffman_8bit_encoder::encode).
-func Encode8(src []byte) ([]byte, error) {
-	c := New(256, 16)
+func Encode8(src []byte) ([]byte, error) { return NewCoder8().Encode(src) }
+
+// Encode is Encode8 reusing h's tables.
+func (h *Coder8) Encode(src []byte) ([]byte, error) {
+	c := h.c
+	c.HistoReset()
 	for _, b := range src {
 		c.HistoOne(uint32(b))
 	}
@@ -472,8 +500,11 @@ func Encode8(src []byte) ([]byte, error) {
 }
 
 // Decode8 fills dst from a huff codec payload (huffman_8bit_decoder::decode).
-func Decode8(src, dst []byte) error {
-	c := New(256, 16)
+func Decode8(src, dst []byte) error { return NewCoder8().Decode(src, dst) }
+
+// Decode is Decode8 reusing h's tables.
+func (h *Coder8) Decode(src, dst []byte) error {
+	c := h.c
 	r := bitstream.NewReader(src)
 	if err := c.ImportTreeHuffman(r); err != nil {
 		return err

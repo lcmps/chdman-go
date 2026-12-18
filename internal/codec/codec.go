@@ -7,6 +7,7 @@ import (
 
 	"github.com/lcmps/chdman-go/internal/chderr"
 	"github.com/lcmps/chdman-go/internal/format"
+	"github.com/lcmps/chdman-go/internal/huffman"
 )
 
 // Compressor compresses one hunk at a time. Instances are not safe for
@@ -39,7 +40,7 @@ func newCompressor(t format.CodecTag, hunkBytes uint32, cd *cdShared) (Compresso
 	case format.CodecLZMA:
 		return newLZMACompressor(hunkBytes), nil
 	case format.CodecHuffman:
-		return huffCompressor{}, nil
+		return huffCompressor{huffman.NewCoder8()}, nil
 	case format.CodecFLAC:
 		return newFLACCompressor(hunkBytes), nil
 	case format.CodecCDZlib:
@@ -64,7 +65,7 @@ func NewDecompressor(t format.CodecTag, hunkBytes uint32) (Decompressor, error) 
 	case format.CodecLZMA:
 		return newLZMADecompressor(hunkBytes), nil
 	case format.CodecHuffman:
-		return huffDecompressor{}, nil
+		return huffDecompressor{huffman.NewCoder8()}, nil
 	case format.CodecFLAC:
 		return &flacDecompressor{}, nil
 	case format.CodecCDZlib:
