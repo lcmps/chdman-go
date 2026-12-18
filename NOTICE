@@ -10,3 +10,9 @@ licensed under the BSD 3-Clause License:
 Redistribution and use of the translated code are subject to the BSD
 3-Clause License terms reproduced in the LICENSE file, and to retaining the
 original copyright notice of the MAME contributors.
+
+The LZMA encoder in internal/lzmaenc is translated from LzmaEnc.c and
+follows LzFind.c of the LZMA SDK by Igor Pavlov, which is in the public
+domain:
+
+  https://www.7-zip.org/sdk.html
