@@ -2,7 +2,9 @@ package codec
 
 import (
 	"bytes"
+	"encoding/binary"
 	"math"
+	"math/rand"
 	"testing"
 
 	"github.com/lcmps/chdman-go/internal/format"
@@ -71,8 +73,12 @@ func TestGroupFLACOnlyRunsWhereItCanHelp(t *testing.T) {
 		{"FLAC as the only codec still runs on data", [4]format.CodecTag{format.CodecCDFLAC}, 0, groupTestHunk(0), 1},
 		{"FLAC in the first slot is skipped on data too",
 			[4]format.CodecTag{format.CodecCDFLAC, format.CodecCDZlib}, 0, groupTestHunk(0), 0},
-		{"generic FLAC is never skipped",
-			[4]format.CodecTag{format.CodecZlib, format.CodecFLAC}, 1, groupTestHunk(0), 1},
+		{"generic FLAC is skipped on data unlike audio",
+			[4]format.CodecTag{format.CodecZlib, format.CodecFLAC}, 1, groupTestHunk(0), 0},
+		{"generic FLAC runs on audio",
+			[4]format.CodecTag{format.CodecZlib, format.CodecFLAC}, 1, groupTestHunk(8), 1},
+		{"generic FLAC as the only codec runs on data",
+			[4]format.CodecTag{format.CodecFLAC}, 0, groupTestHunk(0), 1},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -168,5 +174,76 @@ func TestGroupSharedCDWorkMatchesStandalone(t *testing.T) {
 		if mapType != wantType || !bytes.Equal(data, want) {
 			t.Fatalf("hunk %d: group chose slot %d (%d bytes), standalone slot %d (%d bytes)", n, mapType, len(data), wantType, len(want))
 		}
+	}
+}
+
+func randomHunk(n int, seed int64) []byte {
+	b := make([]byte, n)
+	rand.New(rand.NewSource(seed)).Read(b)
+	return b
+}
+
+func TestLooksIncompressible(t *testing.T) {
+	text := bytes.Repeat([]byte("sector data, hunk map, codec "), 200)[:4096]
+	repeated := randomHunk(4096, 2)
+	copy(repeated[2048:], repeated[:1024]) // random, but half of it repeats
+	cases := []struct {
+		name string
+		src  []byte
+		want bool
+	}{
+		{"random 4 KiB", randomHunk(4096, 1), true},
+		{"random 64 KiB", randomHunk(65536, 1), true},
+		{"random below 4 KiB", randomHunk(2048, 1), false},
+		{"text", text, false},
+		{"random with a repeated block", repeated, false},
+		{"zeros", make([]byte, 4096), false},
+	}
+	for _, c := range cases {
+		if got := looksIncompressible(c.src); got != c.want {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestGroupStoresIncompressibleWithoutTrying(t *testing.T) {
+	g, err := NewGroup([4]format.CodecTag{format.CodecLZMA, format.CodecZlib}, 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spy := &countingCompressor{output: []byte{1}}
+	g.compressors[0] = spy
+	src := randomHunk(4096, 3)
+	mapType, data, err := g.Best(src)
+	if err != nil || mapType != format.CompNone || !bytes.Equal(data, src) || spy.calls != 0 {
+		t.Fatalf("got type %d, err %v, %d calls; want stored, no calls", mapType, err, spy.calls)
+	}
+	// A CD group never takes the shortcut: its codecs remove sync and ECC.
+	cd, err := NewGroup([4]format.CodecTag{format.CodecCDLZMA}, groupTestFrames*2448)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cdSpy := &countingCompressor{output: []byte{1}}
+	cd.compressors[0] = cdSpy
+	if _, _, err := cd.Best(randomHunk(groupTestFrames*2448, 4)); err != nil || cdSpy.calls != 1 {
+		t.Fatalf("CD group: err %v, %d calls, want 1", err, cdSpy.calls)
+	}
+}
+
+func TestPredictionShrinks(t *testing.T) {
+	sine := func(order binary.ByteOrder) []byte {
+		b := make([]byte, 4096)
+		for i := 0; i+3 < len(b); i += 4 {
+			v := uint16(int16(9000 * math.Sin(float64(i)/200)))
+			order.PutUint16(b[i:], v)
+			order.PutUint16(b[i+2:], v)
+		}
+		return b
+	}
+	if !predictionShrinks(sine(binary.LittleEndian)) || !predictionShrinks(sine(binary.BigEndian)) {
+		t.Error("audio in either byte order should look predictable")
+	}
+	if predictionShrinks(randomHunk(4096, 5)) {
+		t.Error("random data should not look predictable")
 	}
 }
