@@ -218,11 +218,7 @@ func (e *Encoder) longestRep(pos int) (length uint32, index int) {
 		if dist > pos {
 			continue
 		}
-		prev := src[pos-dist:]
-		n := 0
-		for n < limit && prev[n] == cur[n] {
-			n++
-		}
+		n := matchLen(src[pos-dist:], cur)
 		if uint32(n) > length {
 			length, index = uint32(n), i
 		}

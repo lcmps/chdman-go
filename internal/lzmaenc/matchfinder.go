@@ -2,7 +2,11 @@ package lzmaenc
 
 // Hash-chain match search in the spirit of the LZMA SDK's LzFind.c (public domain).
 
-import "math"
+import (
+	"encoding/binary"
+	"math"
+	"math/bits"
+)
 
 const (
 	matchMin = minMatchLen
@@ -88,10 +92,7 @@ func (m *matchFinder) find(pos int, pairs []pair) []pair {
 			break // the chain only gets farther
 		}
 		if best == 0 || src[candPos+best] == cur[best] {
-			n := 0
-			for n < maxLen && src[candPos+n] == cur[n] {
-				n++
-			}
+			n := matchLen(src[candPos:], cur)
 			if n > best {
 				best = n
 				if n >= matchMin {
@@ -117,4 +118,21 @@ func (m *matchFinder) longest(pos int) (length, dist uint32) {
 	}
 	last := pairs[len(pairs)-1]
 	return last.length, last.dist
+}
+
+// matchLen returns how many leading bytes a and b share, comparing at most
+// len(b) bytes. a must be at least as long as b.
+func matchLen(a, b []byte) int {
+	a = a[:len(b)]
+	n := 0
+	for len(b)-n >= 8 {
+		if x := binary.LittleEndian.Uint64(a[n:]) ^ binary.LittleEndian.Uint64(b[n:]); x != 0 {
+			return n + bits.TrailingZeros64(x)>>3
+		}
+		n += 8
+	}
+	for n < len(b) && a[n] == b[n] {
+		n++
+	}
+	return n
 }
