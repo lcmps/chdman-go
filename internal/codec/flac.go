@@ -50,6 +50,8 @@ func writeSamples(dst []byte, src []int16, order binary.ByteOrder) {
 type flacCompressor struct {
 	hunkBytes uint32
 	samples   []int16
+	enc       flac.Encoder
+	le, be    []byte
 }
 
 func newFLACCompressor(hunkBytes uint32) *flacCompressor {
@@ -61,15 +63,17 @@ func (c *flacCompressor) Compress(dst, src []byte) ([]byte, error) {
 	bs := int(flacBlockSize(c.hunkBytes))
 
 	readSamples(c.samples, src, binary.LittleEndian)
-	le, err := flac.Encode(c.samples, bs)
+	le, err := c.enc.Encode(c.le, c.samples, bs)
 	if err != nil {
 		return nil, err
 	}
+	c.le = le
 	readSamples(c.samples, src, binary.BigEndian)
-	be, err := flac.Encode(c.samples, bs)
+	be, err := c.enc.Encode(c.be, c.samples, bs)
 	if err != nil {
 		return nil, err
 	}
+	c.be = be
 
 	lead, best := byte('L'), le
 	if len(be) < len(le) {
