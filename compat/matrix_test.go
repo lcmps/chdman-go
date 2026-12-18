@@ -61,6 +61,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"io"
+	"io/fs"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -311,9 +312,11 @@ func assertSelfReferences(t testing.TB, path string) {
 	}
 }
 
-// realImages returns the .cue and .iso files in CHDMAN_GO_REAL_IMAGES, or nil
-// when it is not set. A directory that does not exist, or that holds neither,
-// fails the test: running nothing would look like passing.
+// realImages returns the .cue and .iso files in CHDMAN_GO_REAL_IMAGES and
+// its subdirectories, or nil when it is not set. Directories whose names
+// start with a dot are not searched, so outputs kept there are not taken
+// for inputs. A directory that does not exist, or that holds neither, fails
+// the test: running nothing would look like passing.
 func realImages(t *testing.T) (cues, isos []string) {
 	t.Helper()
 	dir := os.Getenv("CHDMAN_GO_REAL_IMAGES")
@@ -321,14 +324,18 @@ func realImages(t *testing.T) (cues, isos []string) {
 		t.Log("CHDMAN_GO_REAL_IMAGES is not set; no extra cells") // not a skip: release runs allow none
 		return nil, nil
 	}
-	ents, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatalf("CHDMAN_GO_REAL_IMAGES: %v", err)
-	}
-	for _, e := range ents {
-		path := filepath.Join(dir, e.Name())
+	err := filepath.WalkDir(dir, func(path string, e fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if e.IsDir() {
+			if path != dir && strings.HasPrefix(e.Name(), ".") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
 		if st, err := os.Stat(path); err != nil || !st.Mode().IsRegular() {
-			continue
+			return nil
 		}
 		switch strings.ToLower(filepath.Ext(e.Name())) {
 		case ".cue":
@@ -336,6 +343,10 @@ func realImages(t *testing.T) (cues, isos []string) {
 		case ".iso":
 			isos = append(isos, path)
 		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("CHDMAN_GO_REAL_IMAGES: %v", err)
 	}
 	if len(cues)+len(isos) == 0 {
 		t.Fatalf("CHDMAN_GO_REAL_IMAGES=%s holds no .cue or .iso files", dir)
