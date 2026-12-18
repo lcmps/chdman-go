@@ -4,20 +4,11 @@ package codec
 // Aaron Giles); see NOTICE.
 
 import (
-	"bytes"
-	"encoding/binary"
 	"fmt"
-	"io"
 
 	"github.com/lcmps/chdman-go/internal/chderr"
+	"github.com/lcmps/chdman-go/internal/lzmadec"
 	"github.com/lcmps/chdman-go/internal/lzmaenc"
-	"github.com/ulikunitz/xz/lzma"
-)
-
-const (
-	lzmaHeaderSize = 13
-	// lzmaPropsByte encodes lc=3, lp=0, pb=2: (pb*5+lp)*9+lc.
-	lzmaPropsByte = (2*5+0)*9 + 3
 )
 
 // LZMADictSize returns the dictionary size chdman's level 8 encoder uses
@@ -45,30 +36,17 @@ func (c *lzmaCompressor) Compress(dst, src []byte) ([]byte, error) {
 	return c.enc.Encode(dst, src), nil
 }
 
-// lzmaDecompressor decodes a raw LZMA stream by synthesizing the classic
-// header the library expects.
+// lzmaDecompressor decodes a raw LZMA stream, matching chd_lzma_decompressor.
 type lzmaDecompressor struct {
-	dictSize uint32
-	buf      bytes.Buffer
+	dec lzmadec.Decoder
 }
 
-func newLZMADecompressor(hunkBytes uint32) *lzmaDecompressor {
-	return &lzmaDecompressor{dictSize: LZMADictSize(hunkBytes)}
+func newLZMADecompressor(uint32) *lzmaDecompressor {
+	return &lzmaDecompressor{}
 }
 
 func (d *lzmaDecompressor) Decompress(dst, src []byte) error {
-	var hdr [lzmaHeaderSize]byte
-	hdr[0] = lzmaPropsByte
-	binary.LittleEndian.PutUint32(hdr[1:], d.dictSize)
-	binary.LittleEndian.PutUint64(hdr[5:], uint64(len(dst)))
-	d.buf.Reset()
-	d.buf.Write(hdr[:])
-	d.buf.Write(src)
-	r, err := lzma.ReaderConfig{DictCap: int(d.dictSize)}.NewReader(&d.buf)
-	if err != nil {
-		return fmt.Errorf("%w: lzma: %v", chderr.CorruptData, err)
-	}
-	if _, err := io.ReadFull(r, dst); err != nil {
+	if err := d.dec.Decode(dst, src); err != nil {
 		return fmt.Errorf("%w: lzma: %v", chderr.CorruptData, err)
 	}
 	return nil
