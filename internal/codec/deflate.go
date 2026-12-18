@@ -11,33 +11,22 @@ import (
 	"github.com/klauspost/compress/flate"
 
 	"github.com/lcmps/chdman-go/internal/chderr"
+	"github.com/lcmps/chdman-go/internal/deflateenc"
 )
 
-// deflateCompressor produces a raw deflate stream at level 9, matching
-// chd_zlib_compressor.
+// deflateCompressor produces a raw deflate stream, as chd_zlib_compressor
+// does, with an encoder tuned for speed on hunks. Its output differs from
+// zlib's but decodes the same.
 type deflateCompressor struct {
-	buf bytes.Buffer
-	w   *flate.Writer
+	e *deflateenc.Encoder
 }
 
 func newDeflateCompressor() (*deflateCompressor, error) {
-	w, err := flate.NewWriter(io.Discard, flate.BestCompression)
-	if err != nil {
-		return nil, err
-	}
-	return &deflateCompressor{w: w}, nil
+	return &deflateCompressor{e: deflateenc.New()}, nil
 }
 
 func (c *deflateCompressor) Compress(dst, src []byte) ([]byte, error) {
-	c.buf.Reset()
-	c.w.Reset(&c.buf)
-	if _, err := c.w.Write(src); err != nil {
-		return nil, err
-	}
-	if err := c.w.Close(); err != nil {
-		return nil, err
-	}
-	return append(dst[:0], c.buf.Bytes()...), nil
+	return c.e.Encode(dst, src), nil
 }
 
 type deflateDecompressor struct {
