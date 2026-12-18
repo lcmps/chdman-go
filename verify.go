@@ -43,7 +43,7 @@ type VerifyOptions struct {
 	// Workers is the number of hunks decompressed in parallel; zero means one
 	// per CPU. The result never depends on it.
 	Workers int
-	// Progress, if set, is called after each hunk with the logical bytes
+	// Progress, if set, is called as hashing advances with the logical bytes
 	// hashed so far and the total. It runs on a single goroutine of the
 	// library, not the caller's. If it panics, the work stops and the panic is
 	// raised again in the caller's goroutine.
@@ -73,35 +73,48 @@ func (r *Reader) Verify(ctx context.Context, opts VerifyOptions) (VerifyResult, 
 		return res, nil
 	}
 
-	var bufs sync.Pool
-	getBuf := func() []byte {
-		if b, ok := bufs.Get().(*[]byte); ok {
-			return *b
-		}
-		return make([]byte, r.hdr.HunkBytes)
+	// Workers decode runs of consecutive hunks into one buffer, as extract
+	// does. Handing the hashing goroutine one small hunk at a time made it
+	// wait on other cores' caches for every hunk, which on some machines
+	// made hashing, not decoding, the bottleneck with a few workers.
+	hunkBytes := uint64(r.hdr.HunkBytes)
+	per := uint32(max(1, extractChunkBytes/hunkBytes))
+	count := r.entries.Len()
+	bufs := sync.Pool{New: func() any { b := make([]byte, uint64(per)*hunkBytes); return &b }}
+	type chunk struct {
+		buf *[]byte
+		n   int
 	}
 	hash := sha1.New()
 	remaining, total := r.hdr.LogicalBytes, r.hdr.LogicalBytes
 	err := pipeline.Ordered(ctx, workerCount(opts.Workers),
 		func(yield func(uint32) bool) error {
-			for n := range r.entries.Len() {
-				if !yield(n) {
+			for first := uint32(0); first < count; first += min(per, count-first) {
+				if !yield(first) {
 					return nil
 				}
 			}
 			return nil
 		},
-		func() (func(uint32) ([]byte, error), error) {
-			return func(n uint32) ([]byte, error) {
-				buf := getBuf()
-				return buf, r.decodeHunk(n, buf)
+		func() (func(uint32) (chunk, error), error) {
+			return func(first uint32) (chunk, error) {
+				buf := bufs.Get().(*[]byte)
+				hunks := min(per, count-first)
+				for i := range hunks {
+					dst := (*buf)[uint64(i)*hunkBytes : uint64(i+1)*hunkBytes]
+					if err := r.decodeHunk(first+i, dst); err != nil {
+						bufs.Put(buf)
+						return chunk{}, err
+					}
+				}
+				return chunk{buf, int(uint64(hunks) * hunkBytes)}, nil
 			}, nil
 		},
-		func(buf []byte) error {
-			data := buf[:min(uint64(len(buf)), remaining)]
+		func(c chunk) error {
+			defer bufs.Put(c.buf)
+			data := (*c.buf)[:min(uint64(c.n), remaining)]
 			hash.Write(data)
 			remaining -= uint64(len(data))
-			bufs.Put(&buf)
 			if opts.Progress != nil {
 				opts.Progress(total-remaining, total)
 			}
