@@ -59,3 +59,52 @@ func TestECCMode2IgnoresHeader(t *testing.T) {
 		t.Error("mode 2 ECC should not depend on the header address bytes")
 	}
 }
+
+// TestECCMatchesReference checks the word-wide parity against MAME's
+// byte-at-a-time code on random sectors of every mode byte, valid and
+// damaged.
+func TestECCMatchesReference(t *testing.T) {
+	rng := rand.New(rand.NewPCG(3, 4))
+	for n := range 2000 {
+		s := make([]byte, SectorSize)
+		for i := range s {
+			s[i] = byte(rng.Uint32())
+		}
+		s[modeOffset] = []byte{0, 1, 2, 3, byte(rng.Uint32())}[n%5]
+		got, want := bytes.Clone(s), bytes.Clone(s)
+		ECCGenerate(got)
+		refECCGenerate(want)
+		if !bytes.Equal(got, want) {
+			t.Fatalf("sector %d (mode %d): generated parity differs", n, s[modeOffset])
+		}
+		if !ECCVerify(got) || !refECCVerify(want) {
+			t.Fatalf("sector %d: generated parity does not verify", n)
+		}
+		bad := bytes.Clone(got)
+		bad[12+rng.IntN(2340)] ^= byte(1 + rng.IntN(255))
+		if ECCVerify(bad) != refECCVerify(bad) {
+			t.Fatalf("sector %d: verify of a damaged sector disagrees with the reference", n)
+		}
+		if ECCVerify(s) != refECCVerify(s) {
+			t.Fatalf("sector %d: verify of a random sector disagrees with the reference", n)
+		}
+	}
+}
+
+func BenchmarkECCVerify(b *testing.B) {
+	s := testSector(2)
+	ECCGenerate(s)
+	b.SetBytes(SectorSize)
+	for b.Loop() {
+		ECCVerify(s)
+	}
+}
+
+func BenchmarkRefECCVerify(b *testing.B) {
+	s := testSector(2)
+	ECCGenerate(s)
+	b.SetBytes(SectorSize)
+	for b.Loop() {
+		refECCVerify(s)
+	}
+}
